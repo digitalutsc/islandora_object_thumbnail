@@ -2,6 +2,7 @@
 
 namespace Drupal\islandora_object_thumbnail\Plugin\search_api\processor;
 
+use Drupal\Core\Session\AnonymousUserSession;
 use Drupal\search_api\Datasource\DatasourceInterface;
 use Drupal\search_api\Item\ItemInterface;
 use Drupal\search_api\Processor\ProcessorPluginBase;
@@ -9,6 +10,7 @@ use Drupal\search_api\Processor\ProcessorProperty;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Drupal\media\Entity\Media;
 use Drupal\node\NodeInterface;
+use Drupal\views\Views;
 
 /**
  * Adds the item's view count to the indexed data.
@@ -27,11 +29,11 @@ use Drupal\node\NodeInterface;
 class IslandoraObjectThumbnail extends ProcessorPluginBase {
 
   /**
-   * The HTTP client to fetch the feed data with.
+   * The account switcher.
    *
-   * @var \GuzzleHttp\ClientInterface
+   * @var \Drupal\Core\Session\AccountSwitcherInterface
    */
-  protected $httpClient;
+  protected $accountSwitcher;
 
   /**
    * The file URL generator service.
@@ -53,7 +55,7 @@ class IslandoraObjectThumbnail extends ProcessorPluginBase {
   public static function create(ContainerInterface $container, array $configuration, $plugin_id, $plugin_definition) {
     /** @var static $processor */
     $processor = parent::create($container, $configuration, $plugin_id, $plugin_definition);
-    $processor->httpClient = $container->get('http_client');
+    $processor->accountSwitcher = $container->get('account_switcher');
     $processor->fileUrlGenerator = $container->get('file_url_generator');
     $processor->entityTypeManager = $container->get('entity_type.manager');
     return $processor;
@@ -116,6 +118,25 @@ class IslandoraObjectThumbnail extends ProcessorPluginBase {
   }
 
   /**
+   * Returns the rows of the thumbnail REST view for a repository item.
+   *
+   * @param int $nid
+   *   The node ID.
+   *
+   * @return object[]
+   *   The rows, as the view's JSON output decodes; none when the view is
+   *   missing or the current user may not use it.
+   */
+  protected function getThumbnailRows(int $nid): array {
+    $view = Views::getView('islandora_object_thumbnail');
+    if (!$view || !$view->access('rest_export_1')) {
+      return [];
+    }
+    $output = $view->executeDisplay('rest_export_1', [$nid]);
+    return json_decode((string) ($output['#markup'] ?? '')) ?: [];
+  }
+
+  /**
    * {@inheritdoc}
    */
   public function addFieldValues(ItemInterface $item) {
@@ -126,24 +147,18 @@ class IslandoraObjectThumbnail extends ProcessorPluginBase {
         // Process to get the thumbnail.
         $node = $item->getOriginalObject()->getValue();
 
-        // Send the rest request to view islandora_object_thumbnail.
-        $uri = "$base_url/islandora_object/" . $node->id() . '/thumbnail';
-
-        // Process the restons, use jwt in case site is in maintenance mode.
-        $jwtService = \Drupal::service('jwt.authentication.jwt');
-        if (!empty($jwtService)) {
-          $token = $jwtService->generateToken();
-          $request = $this->httpClient->request('GET', $uri, [
-            'headers' => [
-              'Authorization' => 'Bearer ' . $token,
-            ],
-          ]);
+        // Run the islandora_object/{node}/thumbnail REST view here instead of
+        // requesting it over HTTP: a site in maintenance mode answers that
+        // request with 503, so reindexing then dropped every thumbnail. Run
+        // it as an anonymous user, as the HTTP request without a session
+        // did, so only what visitors can see is indexed, whoever indexes.
+        $this->accountSwitcher->switchTo(new AnonymousUserSession());
+        try {
+          $thumbnails = $this->getThumbnailRows((int) $node->id());
         }
-
-        else {
-          $request = $this->httpClient->request('GET', $uri);
+        finally {
+          $this->accountSwitcher->switchBack();
         }
-        $thumbnails = json_decode($request->getBody());
 
         // Loop but assume each media only has ONLY ONE thumbnail.
         foreach ($thumbnails as $thumbnail) {
