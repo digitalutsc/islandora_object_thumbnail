@@ -28,7 +28,7 @@ use PHPUnit\Framework\Attributes\RunTestsInSeparateProcesses;
 /**
  * Tests the "Islandora Object Thumbnail" processor.
  *
- * The processor asks the site's islandora_object/{node}/thumbnail REST view
+ * The processor runs the site's islandora_object/{node}/thumbnail REST view
  * (installed from the module's optional config) for the thumbnail of a
  * repository item: the "large" image style URL of the thumbnail of its
  * media whose media use is "Thumbnail Image".
@@ -293,6 +293,44 @@ class IslandoraObjectThumbnailTest extends BrowserTestBase {
     $this->container->get('router.builder')->rebuild();
 
     $this->assertNoThumbnail($node);
+  }
+
+  /**
+   * A site in maintenance mode still indexes thumbnails.
+   *
+   * Reindexing during maintenance used to drop every thumbnail, because the
+   * site answers requests for the REST view with 503 then.
+   */
+  public function testMaintenanceMode(): void {
+    $node = $this->createObject([
+      $this->createImageMedia(['Thumbnail Image'], 'maintenance.png'),
+    ]);
+    $state = $this->container->get('state');
+    $state->set('system.maintenance_mode', TRUE);
+    $values = $this->thumbnailValues($node);
+    $state->set('system.maintenance_mode', FALSE);
+
+    $this->assertCount(1, $values);
+    $this->assertThumbnailUrl($values[0], 'maintenance.png');
+  }
+
+  /**
+   * The view runs for an anonymous user, whoever does the indexing.
+   *
+   * Indexed thumbnails are shown in public search results, so an admin who
+   * saves an item or indexes from the UI must not index what visitors can't
+   * see: without "access content", anonymous users can't use the view.
+   */
+  public function testIndexedAsAnonymous(): void {
+    $node = $this->createObject([$this->createImageMedia(['Thumbnail Image'])]);
+    Role::load(AccountInterface::ANONYMOUS_ROLE)
+      ->revokePermission('access content')
+      ->save();
+    $admin = $this->drupalCreateUser([], NULL, TRUE);
+    $this->container->get('current_user')->setAccount($admin);
+
+    $this->assertNoThumbnail($node);
+    $this->assertSame((int) $admin->id(), (int) $this->container->get('current_user')->id());
   }
 
   /**
