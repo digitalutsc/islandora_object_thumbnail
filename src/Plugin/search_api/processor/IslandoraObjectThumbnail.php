@@ -162,6 +162,10 @@ class IslandoraObjectThumbnail extends ProcessorPluginBase {
 
         // Loop but assume each media only has ONLY ONE thumbnail.
         foreach ($thumbnails as $thumbnail) {
+          // No URL when the thumbnail's file is gone.
+          if (empty($thumbnail->thumbnail__target_id)) {
+            continue;
+          }
           $thumbnail_url = $base_url . $thumbnail->thumbnail__target_id;
 
           // Set value to index to Solr.
